@@ -12,9 +12,27 @@ This change log uses principles from `keep a changelog <http://keepachangelog.co
 Added
 ^^^^^
 
+- Identity of the creator (``dtoolcore.identity``): the administrative
+  metadata can hold who created a dataset (``creator_scheme``,
+  ``creator_id``, e.g. an ORCID iD, and ``creator_set_at``) and a
+  confirmation of that identity signed by an identity provider or a server
+  (``creator_confirmed_at``, ``creator_confirmation_issuer``,
+  ``creator_confirmation_token``). ``put_creator`` and
+  ``put_creator_confirmation`` set them, also on frozen datasets; ``creator``
+  returns them. The confirmation is bound to the dataset and its content by
+  ``dtoolcore.identity.confirmation_nonce``. Verifying a confirmation
+  (``DataSet.verify_creator``) is delegated to a plugin of the new
+  ``dtool.identity_verifiers`` entry point group, so that dtoolcore stays
+  free of dependencies.
+- ``BaseStorageBroker.update_creator``: replaces the creator identity keys in
+  the stored administrative metadata, and nothing else.
+
 
 Changed
 ^^^^^^^
+
+- The creator identity is administrative metadata that changes after a
+  dataset has been frozen.
 
 
 Deprecated

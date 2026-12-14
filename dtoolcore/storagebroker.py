@@ -281,6 +281,29 @@ class BaseStorageBroker:
         key = self.get_admin_metadata_key()
         self.put_text(key, text)
 
+    def update_creator(self, fields):
+        """Replace the creator identity in the stored admin metadata.
+
+        This is the only change to the administrative metadata of a frozen
+        dataset. It replaces the ``creator_*`` keys (see
+        :mod:`dtoolcore.identity`) and nothing else: the metadata is read
+        from storage, so that no other key can be altered on the way.
+
+        :param fields: dictionary with the new ``creator_*`` keys
+        :raises: ValueError if fields has a key that is not a creator key
+        """
+        logger.debug("Updating creator {}".format(self))
+        from dtoolcore.identity import CREATOR_KEYS
+        unknown = set(fields) - set(CREATOR_KEYS)
+        if unknown:
+            raise ValueError(
+                "Not a creator identity key: {}".format(sorted(unknown)))
+        admin_metadata = self.get_admin_metadata()
+        for key in CREATOR_KEYS:
+            admin_metadata.pop(key, None)
+        admin_metadata.update(fields)
+        self.put_admin_metadata(admin_metadata)
+
     def put_manifest(self, manifest):
         """Store the manifest."""
         logger.debug("Putting manifest {}".format(self))

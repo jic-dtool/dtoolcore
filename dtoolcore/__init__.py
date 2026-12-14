@@ -12,6 +12,7 @@ import uuid
 from collections import defaultdict
 from importlib.metadata import PackageNotFoundError, version
 
+import dtoolcore.identity
 import dtoolcore.utils
 
 logger = logging.getLogger(__name__)
@@ -482,6 +483,81 @@ class _BaseDataSet:
         if self._storage_broker.has_admin_metadata():
             self._storage_broker.put_admin_metadata(self._admin_metadata)
 
+    @property
+    def creator(self):
+        """Return the identity of the creator as a dictionary.
+
+        The dictionary holds the ``creator_*`` keys of the administrative
+        metadata that have been set; it is empty if no identity has been
+        set. See :mod:`dtoolcore.identity`.
+        """
+        return dtoolcore.identity.creator_fields(self._admin_metadata)
+
+    def put_creator(self, scheme, identifier, replace_confirmed=False):
+        """Set the identity of the creator of the dataset.
+
+        This is a claim: it records the identity and the time it was set.
+        Any confirmation of a previous identity is removed. Works on frozen
+        datasets too; the identity is the only administrative metadata that
+        can change after freezing.
+
+        :param scheme: kind of identifier, e.g. "orcid"
+        :param identifier: the identifier, e.g.
+                           "https://orcid.org/0000-0002-1825-0097"
+        :param replace_confirmed: replace an identity that has been confirmed
+        :raises: DtoolCoreValueError if the identity has been confirmed and
+                 replace_confirmed is False, or if the identity is not valid
+        """
+        logger.debug("Put creator {} {} {}".format(scheme, identifier, self))
+        if (
+            dtoolcore.identity.has_confirmation(self._admin_metadata)
+            and not replace_confirmed
+        ):
+            raise DtoolCoreValueError(
+                "The creator identity {} has been confirmed".format(
+                    self._admin_metadata["creator_id"]))
+        try:
+            fields = dtoolcore.identity.claim_fields(scheme, identifier)
+        except ValueError as e:
+            raise DtoolCoreValueError(str(e))
+        self._update_creator(fields)
+
+    def put_creator_confirmation(self, issuer, token, confirmed_at):
+        """Store the confirmation of the identity of the creator.
+
+        The confirmation is stored as given: verifying the token is up to
+        the caller (see :func:`dtoolcore.identity.verify_creator`).
+
+        :param issuer: who signed the token, e.g. "https://orcid.org"
+        :param token: compact JSON Web Signature carrying the
+                      :func:`dtoolcore.identity.confirmation_nonce`
+        :param confirmed_at: time of the confirmation
+        :raises: DtoolCoreValueError if no creator identity has been set or
+                 the confirmation is not well formed
+        """
+        logger.debug("Put creator confirmation by {} {}".format(issuer, self))
+        if not dtoolcore.identity.has_claim(self._admin_metadata):
+            raise DtoolCoreValueError("No creator identity to confirm")
+        try:
+            confirmation = dtoolcore.identity.confirmation_fields(
+                issuer, token, confirmed_at)
+        except ValueError as e:
+            raise DtoolCoreValueError(str(e))
+        fields = {
+            key: self._admin_metadata[key]
+            for key in dtoolcore.identity.CLAIM_KEYS
+        }
+        fields.update(confirmation)
+        self._update_creator(fields)
+
+    def _update_creator(self, fields):
+        """Replace the creator identity keys of the admin metadata."""
+        if self._storage_broker.has_admin_metadata():
+            self._storage_broker.update_creator(fields)
+        for key in dtoolcore.identity.CREATOR_KEYS:
+            self._admin_metadata.pop(key, None)
+        self._admin_metadata.update(fields)
+
     def get_readme_content(self):
         """
         Return the content of the README describing the dataset.
@@ -658,6 +734,29 @@ class DataSet(_BaseDataSet):
 
     def _identifiers(self):
         return self._manifest["items"].keys()
+
+    def creator_confirmation_nonce(self):
+        """Return the nonce a confirmation of the creator must carry.
+
+        :raises: DtoolCoreValueError if no creator identity has been set
+        """
+        if not dtoolcore.identity.has_claim(self._admin_metadata):
+            raise DtoolCoreValueError("No creator identity to confirm")
+        return dtoolcore.identity.confirmation_nonce(
+            self.uuid, self._manifest, self._admin_metadata["creator_id"])
+
+    def verify_creator(self, keys=None):
+        """Verify the confirmation of the creator identity.
+
+        Needs a plugin with the cryptography, e.g. dtool-identity-oidc.
+
+        :param keys: public keys of the issuer to use instead of fetching
+                     them
+        :returns: the claims of the confirmation token
+        :raises: :class:`dtoolcore.identity.IdentityVerificationError`
+        """
+        return dtoolcore.identity.verify_creator(
+            self._admin_metadata, self._manifest, keys=keys)
 
     @classmethod
     def from_uri(cls, uri, config_path=None):
