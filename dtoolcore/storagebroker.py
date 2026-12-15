@@ -35,6 +35,7 @@ _STRUCTURE_PARAMETERS = {
     "overlays_directory": [".dtool", "overlays"],
     "annotations_directory": [".dtool", "annotations"],
     "tags_directory": [".dtool", "tags"],
+    "signatures_directory": [".dtool", "signatures"],
     "metadata_fragments_directory": [".dtool", "tmp_fragments"],
     "storage_broker_version": __version__,
 }
@@ -60,6 +61,7 @@ Structural metadata describing the data items: .dtool/manifest.json
 Per item descriptive metadata: .dtool/overlays/
 Dataset key/value pairs metadata: .dtool/annotations/
 Dataset tags metadata: .dtool/tags/
+Signatures of the dataset: .dtool/signatures/
 """
 
 
@@ -124,9 +126,25 @@ class BaseStorageBroker:
         """Return the tag key."""
         raise NotImplementedError()
 
+    def get_signature_key(self, signature_name):
+        """Return the signature key.
+
+        Storage brokers that can hold signatures (see
+        :mod:`dtoolcore.signature`) implement this method and
+        :meth:`list_signature_names`.
+        """
+        raise NotImplementedError()
+
     def list_overlay_names(self):
         """Return list of overlay names."""
         raise NotImplementedError()
+
+    def list_signature_names(self):
+        """Return list of signature names.
+
+        A storage broker that cannot hold signatures has none.
+        """
+        return []
 
     def list_annotation_names(self):
         """Return list of annotation names."""
@@ -336,6 +354,37 @@ class BaseStorageBroker:
         key = self.get_tag_key(tag)
         self.put_text(key, "")
 
+    def get_signature(self, signature_name):
+        """Return the signature record stored under the name.
+
+        :param signature_name: name of the signature
+        :returns: signature record as a dictionary
+        """
+        logger.debug("Getting signature: {} {}".format(signature_name, self))
+        key = self.get_signature_key(signature_name)
+        return json.loads(self.get_text(key))
+
+    def put_signature(self, signature_name, record):
+        """Store a signature record. Signatures are written once.
+
+        Storing the record that is already stored under the name does
+        nothing; a signature is never replaced by another.
+
+        :param signature_name: name of the signature
+        :param record: signature record, see :mod:`dtoolcore.signature`
+        :raises: ValueError if another record is stored under the name;
+                 NotImplementedError if the storage broker cannot hold
+                 signatures
+        """
+        logger.debug("Putting signature: {} {}".format(signature_name, self))
+        key = self.get_signature_key(signature_name)
+        if signature_name in self.list_signature_names():
+            if self.get_signature(signature_name) != record:
+                raise ValueError(
+                    "Another signature is stored as {}".format(signature_name))
+            return
+        self.put_text(key, json.dumps(record, indent=2, sort_keys=True))
+
     def delete_tag(self, tag):
         """Delete a tag from a dataset.
 
@@ -441,6 +490,9 @@ class DiskStorageBroker(BaseStorageBroker):
         )
         self._tags_abspath = self._generate_abspath(
             "tags_directory"
+        )
+        self._signatures_abspath = self._generate_abspath(
+            "signatures_directory"
         )
         self._metadata_fragments_abspath = self._generate_abspath(
             "metadata_fragments_directory"
@@ -597,6 +649,13 @@ class DiskStorageBroker(BaseStorageBroker):
             tag
         )
 
+    def get_signature_key(self, signature_name):
+        "Return the path to the signature file."""
+        return os.path.join(
+            self._signatures_abspath,
+            signature_name + '.json'
+        )
+
     def get_size_in_bytes(self, handle):
         """Return the size in bytes."""
         fpath = self._fpath_from_handle(handle)
@@ -641,6 +700,17 @@ class DiskStorageBroker(BaseStorageBroker):
             name, ext = os.path.splitext(fname)
             annotation_names.append(name)
         return annotation_names
+
+    def list_signature_names(self):
+        """Return list of signature names."""
+        signature_names = []
+        if not os.path.isdir(self._signatures_abspath):
+            return signature_names
+        for fname in os.listdir(self._signatures_abspath):
+            name, ext = os.path.splitext(fname)
+            if ext == ".json":
+                signature_names.append(name)
+        return signature_names
 
     def list_tags(self):
         """Return list of tags."""

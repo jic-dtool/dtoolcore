@@ -93,6 +93,12 @@ Four distinct metadata categories — do not conflate them:
   which writes fragment files that `freeze()` aggregates into overlays.
 - **annotations** (`.dtool/annotations/*.json`) and **tags** (`.dtool/tags/`):
   dataset-level (not per-item) metadata.
+- **signatures** (`.dtool/signatures/*.json`, `dtoolcore/signature.py`):
+  write-once records in which someone who proved an identity (e.g. an ORCID iD)
+  vouches for a frozen dataset. Signing never rewrites admin metadata; the
+  README may change afterwards. `SignedDataSet` is a `DataSet` that only loads
+  if a signature verifies — it is not a stored `type`. Token verification is
+  delegated to plugins (`dtool.signature_verifiers` entry points).
 
 ### Storage brokers (pluggable backends)
 

@@ -12,6 +12,7 @@ import uuid
 from collections import defaultdict
 from importlib.metadata import PackageNotFoundError, version
 
+import dtoolcore.signature
 import dtoolcore.utils
 
 logger = logging.getLogger(__name__)
@@ -291,6 +292,19 @@ def _copy_content(src_dataset, dest_proto_dataset, progressbar=None):
         annotation = src_dataset.get_annotation(annotation_name)
         dest_proto_dataset.put_annotation(annotation_name, annotation)
 
+    # Signatures cover the UUID and the content of the dataset, not its
+    # location: they are as valid for the copy as for the source.
+    for signature_name in src_dataset.list_signature_names():
+        record = src_dataset.get_signature(signature_name)
+        try:
+            dest_proto_dataset._storage_broker.put_signature(
+                signature_name, record)
+        except NotImplementedError:
+            logger.warning(
+                "Signatures are not copied: the storage of {} cannot hold "
+                "them".format(dest_proto_dataset.uri))
+            break
+
 
 def copy(src_uri, dest_base_uri, config_path=None, progressbar=None):
     """Copy a dataset to another location.
@@ -410,6 +424,10 @@ class DtoolCoreBrokenStagingPromise(IOError):
     pass
 
 
+class DtoolCoreUnsignedDataSetError(DtoolCoreTypeError):
+    """Raised when a dataset has no signature that can be verified."""
+
+
 class _BaseDataSet:
     """Base class for datasets."""
 
@@ -481,6 +499,17 @@ class _BaseDataSet:
         self._admin_metadata['name'] = new_name
         if self._storage_broker.has_admin_metadata():
             self._storage_broker.put_admin_metadata(self._admin_metadata)
+
+    @property
+    def creator(self):
+        """Return the identity of the creator the dataset names.
+
+        The dictionary holds the ``creator_scheme`` and ``creator_id`` keys
+        of the administrative metadata; it is empty if the dataset names no
+        creator. This is a claim made when the dataset was built; see
+        :mod:`dtoolcore.signature` for what backs it.
+        """
+        return dtoolcore.signature.creator_fields(self._admin_metadata)
 
     def get_readme_content(self):
         """
@@ -743,6 +772,175 @@ class DataSet(_BaseDataSet):
         """
         self._storage_broker.update_readme(content)
 
+    def list_signature_names(self):
+        """Return list of the names of the signatures of the dataset."""
+        logger.debug("List signature names {}".format(self))
+        return sorted(self._storage_broker.list_signature_names())
+
+    def get_signature(self, signature_name):
+        """Return a signature record as a dictionary.
+
+        The record is returned as stored; use :meth:`verify_signature` to
+        find out whether it is valid. See :mod:`dtoolcore.signature`.
+
+        :param signature_name: name of the signature
+        :raises: DtoolCoreKeyError if there is no such signature
+        """
+        logger.debug("Get signature {} {}".format(signature_name, self))
+        if signature_name not in self.list_signature_names():
+            raise DtoolCoreKeyError()
+        return self._storage_broker.get_signature(signature_name)
+
+    def signature_statement(self, scheme, subject, role="creator"):
+        """Return the statement someone signs to vouch for the dataset.
+
+        The statement covers the UUID and the content of the dataset. It
+        records which README the signer saw, but the README may change
+        after signing.
+
+        :param scheme: kind of identity of the signer, e.g. "orcid"
+        :param subject: identity of the signer, e.g.
+                        "https://orcid.org/0000-0002-1825-0097"
+        :param role: what the signer vouches for being; "creator"
+        :raises: DtoolCoreValueError if the identity or the role is empty
+        """
+        try:
+            return dtoolcore.signature.statement(
+                self.uuid, self._manifest, scheme, subject, role=role,
+                readme=self.get_readme_content())
+        except ValueError as e:
+            raise DtoolCoreValueError(str(e))
+
+    def put_signature(self, statement, issuer, token):
+        """Add a signature to the dataset.
+
+        A signature is written once and never changed; the administrative
+        metadata of the dataset is not touched. The token is stored as
+        given: checking it is up to the caller or the reader (see
+        :meth:`verify_signature`).
+
+        :param statement: statement that was signed, see
+                          :meth:`signature_statement`
+        :param issuer: who signed the token, e.g. "https://orcid.org"
+        :param token: compact JSON Web Signature of the issuer carrying
+                      :func:`dtoolcore.signature.statement_nonce` of the
+                      statement
+        :returns: name of the signature
+        :raises: DtoolCoreValueError if the signature is not well formed or
+                 the statement is not about this dataset;
+                 DtoolCoreTypeError if the storage cannot hold signatures
+        """
+        logger.debug("Put signature by {} {}".format(issuer, self))
+        try:
+            record = dtoolcore.signature.signature_record(
+                statement, issuer, token)
+            dtoolcore.signature.check_statement(
+                statement, self.uuid, self._manifest)
+            signature_name = dtoolcore.signature.signature_name(token)
+            self._storage_broker.put_signature(signature_name, record)
+        except (ValueError,
+                dtoolcore.signature.SignatureVerificationError) as e:
+            raise DtoolCoreValueError(str(e))
+        except NotImplementedError:
+            raise DtoolCoreTypeError(
+                "The storage of {} cannot hold signatures".format(self.uri))
+        return signature_name
+
+    def verify_signature(self, signature_name, keys=None):
+        """Verify a signature of the dataset.
+
+        Needs a plugin with the cryptography, e.g. dtool-identity-oidc.
+
+        :param signature_name: name of the signature
+        :param keys: public keys of the issuer to use instead of fetching
+                     them
+        :returns: dictionary describing the verified signature, see
+                  :func:`dtoolcore.signature.verify_signature`, with its
+                  "name"
+        :raises: DtoolCoreKeyError if there is no such signature;
+                 :class:`dtoolcore.signature.SignatureVerificationError` if
+                 it is not valid for this dataset
+        """
+        verified = dtoolcore.signature.verify_signature(
+            self.get_signature(signature_name), self.uuid, self._manifest,
+            readme=self.get_readme_content(), keys=keys)
+        verified["name"] = signature_name
+        return verified
+
+    def verified_signatures(self, keys=None):
+        """Return the signatures of the dataset that are valid.
+
+        Signatures that cannot be verified are left out.
+
+        :param keys: public keys to use instead of fetching them
+        :returns: list of dictionaries, see :meth:`verify_signature`,
+                  ordered by the time of signing
+        """
+        verified = []
+        for signature_name in self.list_signature_names():
+            try:
+                verified.append(
+                    self.verify_signature(signature_name, keys=keys))
+            except dtoolcore.signature.SignatureVerificationError as e:
+                logger.info("Signature {} of {} is not valid: {}".format(
+                    signature_name, self.uri, e))
+        return sorted(verified, key=lambda v: (v["signed_at"], v["name"]))
+
+
+class SignedDataSet(DataSet):
+    """
+    A dataset that someone verifiably vouches for.
+
+    Freezing makes a :class:`dtoolcore.ProtoDataSet` a
+    :class:`dtoolcore.DataSet`; signing makes it a signed dataset. Unlike
+    freezing, signing does not change the stored dataset: signatures are
+    added next to it, by any number of people, and whether a signature is
+    valid is for the reader to check. A ``SignedDataSet`` is therefore not
+    a type recorded in storage but the result of verification: it can only
+    be loaded if at least one signature is valid for the dataset and its
+    content.
+
+    The README of a signed dataset may still change; ``readme_changed`` of
+    a signature tells whether it did since signing.
+    """
+
+    def __init__(self, uri, admin_metadata, config_path=None):
+        super().__init__(uri, admin_metadata, config_path)
+        self._signatures = []
+
+    @classmethod
+    def from_uri(cls, uri, config_path=None, keys=None):
+        """
+        Return an existing dataset from a URI if it is verifiably signed.
+
+        :param uri: unique resource identifier where the existing
+                    :class:`dtoolcore.DataSet` is stored
+        :param keys: public keys to verify with instead of fetching them
+        :returns: :class:`dtoolcore.SignedDataSet`
+        :raises: DtoolCoreUnsignedDataSetError if no signature of the
+                 dataset can be verified
+        """
+        dataset = cls._from_uri_with_typecheck(uri, config_path, "dataset")
+        dataset._signatures = dataset.verified_signatures(keys=keys)
+        if not dataset._signatures:
+            raise DtoolCoreUnsignedDataSetError(
+                "{} has no valid signature".format(uri))
+        return dataset
+
+    @property
+    def signatures(self):
+        """Return the signatures that were verified when loading.
+
+        :returns: list of dictionaries, see
+                  :meth:`dtoolcore.DataSet.verify_signature`
+        """
+        return list(self._signatures)
+
+    @property
+    def signers(self):
+        """Return the identities that signed the dataset, without repeats."""
+        return list(dict.fromkeys(s["subject"] for s in self._signatures))
+
 
 class ProtoDataSet(_BaseDataSet):
     """
@@ -802,6 +1000,32 @@ class ProtoDataSet(_BaseDataSet):
         logger.debug("Create structure and admin metadata {}".format(self))
         self._storage_broker.create_structure()
         self._storage_broker.put_admin_metadata(self._admin_metadata)
+
+    def put_creator(self, scheme, identifier):
+        """Name the identity of the creator of the dataset.
+
+        This is a claim that is frozen with the dataset; the creator backs
+        it by signing the frozen dataset (see :mod:`dtoolcore.signature`).
+
+        :param scheme: kind of identifier, e.g. "orcid"
+        :param identifier: the identifier, e.g.
+                           "https://orcid.org/0000-0002-1825-0097"
+        :raises: DtoolCoreFrozenDataSetError if the dataset has been frozen;
+                 DtoolCoreValueError if the identity is not valid
+        """
+        logger.debug("Put creator {} {} {}".format(scheme, identifier, self))
+        self._assert_not_frozen()
+        try:
+            fields = dtoolcore.signature.claim_fields(scheme, identifier)
+        except ValueError as e:
+            raise DtoolCoreValueError(str(e))
+        # Before the dataset is created the identity is kept in memory.
+        in_storage = self._storage_broker.has_admin_metadata()
+        if in_storage:
+            self._assert_not_frozen_in_storage()
+        self._admin_metadata.update(fields)
+        if in_storage:
+            self._storage_broker.put_admin_metadata(self._admin_metadata)
 
     def put_readme(self, content):
         """
