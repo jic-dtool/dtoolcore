@@ -361,7 +361,8 @@ class BaseStorageBroker:
         :returns: signature record as a dictionary
         """
         logger.debug("Getting signature: {} {}".format(signature_name, self))
-        return json.loads(self.get_text(self.get_signature_key(signature_name)))
+        key = self.get_signature_key(signature_name)
+        return json.loads(self.get_text(key))
 
     def put_signature(self, signature_name, record):
         """Store a signature record. Signatures are written once.

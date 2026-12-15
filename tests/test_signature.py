@@ -5,8 +5,10 @@ import os
 
 import pytest
 
-from . import tmp_uri_fixture  # NOQA
-from . import TEST_SAMPLE_DATA
+from . import (
+    TEST_SAMPLE_DATA,
+    tmp_uri_fixture,  # NOQA
+)
 
 ORCID = "https://orcid.org/0000-0002-1825-0097"
 OTHER_ORCID = "https://orcid.org/0000-0001-5109-3700"
